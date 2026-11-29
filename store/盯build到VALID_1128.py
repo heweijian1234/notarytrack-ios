@@ -11,7 +11,7 @@ KEY_ID = "L3UHT69Y77"
 ISSUER_ID = "98812827-46d0-4c8f-9b91-35d4f783e6df"
 P8_PATH = r"E:\AI-Projects\个人成长\50-Skills\密钥\苹果\AuthKey_L3UHT69Y77.p8"
 APP_ID = "6832398956"   # NotaryTrack
-MIN_BUILD = 76          # 只认比这新的包（三轮包应该是 77：push run 77 出包，dispatch run 78 传 TF）
+MIN_BUILD = 78          # 只认比这新的包（四轮崩溃修复包应该是 79）
 
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography.hazmat.primitives.asymmetric import ec

@@ -79,6 +79,11 @@ struct RootView: View {
                 withAnimation { tab = idx }
             }
         }
+        // 🔴五轮崩溃第三层防御：tab 一变（滑切/点切都算），下一帧从盘重读——
+        // 把「sheet 保存后的 binding 跨页同步」从 page 翻页的关键帧挪开（覆盖全部四页，一处钩子）
+        .onChange(of: tab) { _ in
+            reloadNextFrame { data = Store.load() }
+        }
         .sheet(isPresented: $showProPaywall) {
             ProPaywallView()
         }
@@ -460,6 +465,10 @@ struct SigningListView: View {
     @State private var showAdd = false
     @State private var exportText: String?
     @State private var showExport = false
+    // 🔴五轮崩溃根修（11-29 build 80 仍崩）：page TabView 环境下 toolbar 里放 NavigationLink
+    // 是 G 仓没有过的结构（G 同位置全是 Button 且零崩溃），健哥崩溃路径"点签署单页"正是
+    // 进入本页瞬间。改为 Button+编程导航（navigationDestination 挂 List 内容上）。
+    @State private var showDocSettings = false
 
     /// 本月小结 v3（健哥令：删里程删净利；保留账龄/免税拆分/跑趟费）
     var monthSummary: (count: Int, income: Double, notaryPortion: Double, taxablePortion: Double,
@@ -499,15 +508,19 @@ struct SigningListView: View {
             .navigationTitle(L("Signings", "签署单"))
             .navigationBarTitleDisplayMode(.inline)   // 健哥三轮①：标题居中
             .toolbar {
-                // 健哥 2026-11-28①：左上角「公证所需文件」设置入口（长期配置，与新签署单解耦）
+                // 健哥 2026-11-28①：左上角「公证所需文件」设置入口
+                // 🔴五轮改编程导航：page 环境下 toolbar NavigationLink 换 Button+state（G 仓零崩溃结构）
                 ToolbarItem(placement: .navigationBarLeading) {
-                    NavigationLink(destination: DocTemplateSettingsView(data: $data)) {
+                    Button { showDocSettings = true } label: {
                         Image(systemName: "doc.badge.gearshape")
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { if TrialStore.gate() { showAdd = true } } label: { Image(systemName: "plus") }
                 }
+            }
+            .navigationDestination(isPresented: $showDocSettings) {
+                DocTemplateSettingsView(data: $data)
             }
             .sheet(isPresented: $showAdd, onDismiss: { reloadNextFrame { data = Store.load() } }) {
                 SigningEditor(data: $data, preselectedClientId: nil)
