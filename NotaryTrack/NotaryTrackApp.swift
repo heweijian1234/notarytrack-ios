@@ -1,6 +1,11 @@
 import SwiftUI
 import Combine   // 11-24试用制：全局付费墙通知
 
+/// 四轮②：跨页切 tab 通知（反馈页「返回」按钮用——Tab 根页无导航 pop，G 仓 S7.6#3 先例）
+extension Notification.Name {
+    static let ntGoToTab = Notification.Name("notarytrack.gotoTab")
+}
+
 @main
 struct NotaryTrackApp: App {
     var body: some Scene {
@@ -37,11 +42,15 @@ struct RootView: View {
                 .background(.indigo)
             }
             // 二轮⑤：左右滑切换页面——TabView 用 .page 翻页样式（带手势滑动），底部导航条自绘
+            // 🔴四轮崩溃根修（11-29健哥实锤"加客户保存→点签署单必崩"）：
+            // .page 模式四页同时挂载且每页嵌 NavigationStack+toolbar+sheet——社区实锤雷区组合
+            // （iOS 18.2 论坛同构：创建→返回即挂；iOS 26 论坛 page TabView 异常/崩溃报告）。
+            // 防御①：稳定 .id() 保持页身份，翻页重建不炸 Toolbar/Stack 状态
             TabView(selection: $tab) {
-                TodayView(data: $data).tag(0)
-                SigningListView(data: $data).tag(1)
-                ClientListView(data: $data).tag(2)
-                FeedbackView().tag(3)
+                TodayView(data: $data).tag(0).id("tab.today")
+                SigningListView(data: $data).tag(1).id("tab.signings")
+                ClientListView(data: $data).tag(2).id("tab.clients")
+                FeedbackView().tag(3).id("tab.me")
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
 
@@ -64,6 +73,12 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: TrialStore.showPaywallNotification)) { _ in
             showProPaywall = true
         }
+        // 四轮②：反馈页「返回」= 切回指定 tab（滑动切页结构里 Tab 根页无 pop 可用，G 仓 S7.6#3 先例）
+        .onReceive(NotificationCenter.default.publisher(for: .ntGoToTab)) { note in
+            if let idx = note.object as? Int {
+                withAnimation { tab = idx }
+            }
+        }
         .sheet(isPresented: $showProPaywall) {
             ProPaywallView()
         }
@@ -82,6 +97,14 @@ struct RootView: View {
             .foregroundColor(tab == idx ? .indigo : .secondary)
         }
     }
+}
+
+// MARK: - sheet 关闭后下一帧重读（四轮崩溃防御②，2026-11-29）
+
+/// sheet dismiss + page 翻页同帧竞争的避让——dismiss 动画收完、布局落定后再读盘刷新。
+/// 闭包里拿 binding 写（不能 inout 传引用），各调用点内联。
+func reloadNextFrame(_ write: @escaping () -> Void) {
+    DispatchQueue.main.async(execute: write)
 }
 
 // MARK: - Tab1 今日（签署单按日分组 + 委托证到期红条 N5）
@@ -157,7 +180,9 @@ struct TodayView: View {
                     }
                 }
             }
-            .sheet(item: $todaySheet, onDismiss: { data = Store.load() }) { item in
+            // 🔴四轮崩溃防御②：onDismiss 不再同帧重读数据（sheet dismiss+翻页重建同帧竞争=
+            // 社区实锤崩溃形态）——下一帧再 load，避开关键帧
+            .sheet(item: $todaySheet, onDismiss: { reloadNextFrame { data = Store.load() } }) { item in
                 CommissionEditor(data: $data)
             }
         }
@@ -252,7 +277,8 @@ struct TodayView: View {
         let groups = Dictionary(grouping: data.signings.filter { $0.status == .scheduled }.sorted { $0.date < $1.date }) {
             df.string(from: $0.date)
         }
-        return groups.sorted { $0.value.first!.date < $1.value.first!.date }
+        // 四轮加固：first! 强解包改安全排序（分组值恒非空但防御性写法，强解包清零纪律）
+        return groups.sorted { ($0.value.first?.date ?? .distantPast) < ($1.value.first?.date ?? .distantPast) }
     }
 }
 
@@ -483,7 +509,7 @@ struct SigningListView: View {
                     Button { if TrialStore.gate() { showAdd = true } } label: { Image(systemName: "plus") }
                 }
             }
-            .sheet(isPresented: $showAdd, onDismiss: { data = Store.load() }) {
+            .sheet(isPresented: $showAdd, onDismiss: { reloadNextFrame { data = Store.load() } }) {
                 SigningEditor(data: $data, preselectedClientId: nil)
             }
         }
@@ -743,7 +769,7 @@ struct ClientListView: View {
                     Button { if TrialStore.gate() { showAdd = true } } label: { Image(systemName: "plus") }
                 }
             }
-            .sheet(isPresented: $showAdd, onDismiss: { data = Store.load() }) {
+            .sheet(isPresented: $showAdd, onDismiss: { reloadNextFrame { data = Store.load() } }) {
                 ClientEditor(data: $data, existing: nil)
             }
         }
@@ -856,13 +882,13 @@ struct ClientDetailView: View {
             }
             Section(L("Contact", "联系方式")) {
                 if !current.contactName.isEmpty { LabeledRow(L("Contact", "联系人"), current.contactName) }
-                if !current.phone.isEmpty {
-                    Link(destination: URL(string: "tel://\(current.phone.filter { !$0.isWhitespace })")!) {
+                if !current.phone.isEmpty, let url = URL(string: "tel://\(current.phone.filter { !$0.isWhitespace })") {
+                    Link(destination: url) {
                         Label(current.phone, systemImage: "phone")
                     }
                 }
-                if !current.email.isEmpty {
-                    Link(destination: URL(string: "mailto:\(current.email)")!) {
+                if !current.email.isEmpty, let url = URL(string: "mailto:\(current.email)") {
+                    Link(destination: url) {
                         Label(current.email, systemImage: "envelope")
                     }
                 }
@@ -897,7 +923,7 @@ struct ClientDetailView: View {
                 Button { if TrialStore.gate() { showEdit = true } } label: { Image(systemName: "pencil") }
             }
         }
-        .sheet(isPresented: $showEdit, onDismiss: { data = Store.load() }) {
+        .sheet(isPresented: $showEdit, onDismiss: { reloadNextFrame { data = Store.load() } }) {
             ClientEditor(data: $data, existing: current)
         }
     }
@@ -913,12 +939,36 @@ struct FeedbackView: View {
     @State private var versionTaps = 0
     @State private var showTrialDebug = false
     @State private var debugTick = 0
+    // 四轮②：键盘收起（S7.6#1 同族——G仓实锤全局手势收键盘会吞按钮，只用正规三件套）
+    @FocusState private var feedbackFocused: Bool
 
     var body: some View {
         NavigationStack {
             Form {
+                // 健哥 2026-11-29②：左上角返回按钮（滑动切页后此页无导航返回，点按回今日页）
+                Section {
+                    HStack {
+                        Button {
+                            feedbackFocused = false
+                            NotificationCenter.default.post(name: .ntGoToTab, object: 0)
+                        } label: {
+                            Label(L("Back", "返回"), systemImage: "chevron.left")
+                                .foregroundColor(.indigo)
+                        }
+                        Spacer()
+                    }
+                }
                 Section(L("Feedback", "反馈意见")) {
                     TextEditor(text: $feedbackText)
+                        .focused($feedbackFocused)
+                        .scrollDismissesKeyboard(.interactively)
+                        .toolbar {
+                            // 四轮②键盘收不回治理：键盘上方「完成」键（G 仓 S7.6#1 同款药方）
+                            ToolbarItemGroup(placement: .keyboard) {
+                                Spacer()
+                                Button(L("Done", "完成")) { feedbackFocused = false }
+                            }
+                        }
                         .frame(minHeight: 120)
                         .overlay(
                             Group {
