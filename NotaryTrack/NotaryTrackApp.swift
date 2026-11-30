@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit      // 六轮：UIPasteboard（崩溃报告复制）
 import Combine   // 11-24试用制：全局付费墙通知
 
 /// 四轮②：跨页切 tab 通知（反馈页「返回」按钮用——Tab 根页无导航 pop，G 仓 S7.6#3 先例）
@@ -66,6 +67,7 @@ struct RootView: View {
             .background(.bar)
         }
         .onAppear {
+            CrashReporter.install()   // 🔴六轮：崩溃黑匣子（崩溃时落盘，Me页显示报告）
             data = Store.load()
             TrialStore.registerStartIfNeeded()
             Task { await ProStore.restore() }
@@ -79,11 +81,9 @@ struct RootView: View {
                 withAnimation { tab = idx }
             }
         }
-        // 🔴五轮崩溃第三层防御：tab 一变（滑切/点切都算），下一帧从盘重读——
-        // 把「sheet 保存后的 binding 跨页同步」从 page 翻页的关键帧挪开（覆盖全部四页，一处钩子）
-        .onChange(of: tab) { _ in
-            reloadNextFrame { data = Store.load() }
-        }
+        // 🔴六轮拆除（11-30 实锤）：tab 切换刷新风暴是六轮崩溃路径最后一环——
+        // 切页动画中全量重读+四页重渲染。编辑器保存本就经 binding 同步（同一数据对象），
+        // 重读纯冗余。数据一致性由 sheet onDismiss 的下一帧重读保留兜底。
         .sheet(isPresented: $showProPaywall) {
             ProPaywallView()
         }
@@ -954,16 +954,35 @@ struct FeedbackView: View {
     @State private var debugTick = 0
     // 四轮②：键盘收起（S7.6#1 同族——G仓实锤全局手势收键盘会吞按钮，只用正规三件套）
     @FocusState private var feedbackFocused: Bool
+    // 🔴六轮：崩溃黑匣子报告展示
+    @State private var crashReport: String?
 
     var body: some View {
         NavigationStack {
             Form {
+                // 🔴六轮：上次崩溃报告（黑匣子读即清，只显示一次；一键复制给开发者）
+                if let report = crashReport {
+                    Section("⚠️ 上次崩溃报告（自动捕获）") {
+                        Text(report)
+                            .font(.system(size: 9, design: .monospaced))
+                            .lineLimit(14)
+                        Button {
+                            UIPasteboard.general.string = report
+                        } label: {
+                            Label("复制崩溃报告（发反馈时粘贴）", systemImage: "doc.on.doc")
+                                .font(.caption)
+                        }
+                    }
+                }
                 // 健哥 2026-11-29②：左上角返回按钮（滑动切页后此页无导航返回，点按回今日页）
+                // 🔴六轮加固：先收键盘，等收起动画完再切页（不带着焦点状态翻页）
                 Section {
                     HStack {
                         Button {
                             feedbackFocused = false
-                            NotificationCenter.default.post(name: .ntGoToTab, object: 0)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                NotificationCenter.default.post(name: .ntGoToTab, object: 0)
+                            }
                         } label: {
                             Label(L("Back", "返回"), systemImage: "chevron.left")
                                 .foregroundColor(.indigo)
@@ -975,13 +994,6 @@ struct FeedbackView: View {
                     TextEditor(text: $feedbackText)
                         .focused($feedbackFocused)
                         .scrollDismissesKeyboard(.interactively)
-                        .toolbar {
-                            // 四轮②键盘收不回治理：键盘上方「完成」键（G 仓 S7.6#1 同款药方）
-                            ToolbarItemGroup(placement: .keyboard) {
-                                Spacer()
-                                Button(L("Done", "完成")) { feedbackFocused = false }
-                            }
-                        }
                         .frame(minHeight: 120)
                         .overlay(
                             Group {
@@ -1064,6 +1076,9 @@ struct FeedbackView: View {
             }
             .navigationTitle(L("Me", "我的"))
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                crashReport = CrashReporter.lastReport   // 黑匣子：读即清
+            }
         }
     }
 }
