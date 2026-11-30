@@ -5,6 +5,26 @@ import Combine   // 11-24试用制：全局付费墙通知
 /// 四轮②：跨页切 tab 通知（反馈页「返回」按钮用——Tab 根页无导航 pop，G 仓 S7.6#3 先例）
 extension Notification.Name {
     static let ntGoToTab = Notification.Name("notarytrack.gotoTab")
+    /// 🔴七轮②（Apple 论坛 852844）：弹窗请求通知——tab 内不再各自挂 .sheet，
+    /// 一律发这个通知，RootView 在 TabView 外统一弹（挂在 TabView 外的呈现从不受缺陷影响）
+    static let ntPresentSheet = Notification.Name("notarytrack.presentSheet")
+}
+
+/// 🔴七轮②：全局统一弹窗（三页的新建/编辑 sheet 全部上提到 RootView，TabView 之外）
+enum AppSheet: String, Identifiable {
+    case proPaywall           // 全局付费墙（TrialStore.gate() 拦截后弹；七轮②并入统一出口）
+    case commission          // 今日页：委托证
+    case newSigning          // 签署单页：新签署单
+    case newClient           // 客户页：新客户
+    case editClient          // 客户详情：编辑客户（clientId 经通知 userInfo 传）
+    var id: String { rawValue }
+
+    /// tab 内调用：发通知请求弹窗（健哥实测路径「加客户保存→点导航」全走这里）
+    static func request(_ sheet: AppSheet, clientId: UUID? = nil) {
+        var info: [String: Any] = [:]
+        if let clientId { info["clientId"] = clientId.uuidString }
+        NotificationCenter.default.post(name: .ntPresentSheet, object: sheet.rawValue, userInfo: info)
+    }
 }
 
 @main
@@ -21,8 +41,9 @@ struct NotaryTrackApp: App {
 struct RootView: View {
     @State private var data = Store.load()
     @State private var tab = 0
-    // 11-24试用制：全局付费墙（各写入口 TrialStore.gate() 拦截后发通知，这里统一弹）
-    @State private var showProPaywall = false
+    // 🔴七轮②：全 App 唯一 sheet 出口（付费墙+三页新建/编辑，TabView 之外，单 sheet 单 binding）
+    @State private var appSheet: AppSheet?
+    @State private var editClientId: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -73,7 +94,7 @@ struct RootView: View {
             Task { await ProStore.restore() }
         }
         .onReceive(NotificationCenter.default.publisher(for: TrialStore.showPaywallNotification)) { _ in
-            showProPaywall = true
+            appSheet = .proPaywall   // 🔴七轮②：付费墙并入统一出口（同视图双 .sheet 会互抢，S7.6#2 同族）
         }
         // 四轮②：反馈页「返回」= 切回指定 tab（滑动切页结构里 Tab 根页无 pop 可用，G 仓 S7.6#3 先例）
         .onReceive(NotificationCenter.default.publisher(for: .ntGoToTab)) { note in
@@ -81,11 +102,37 @@ struct RootView: View {
                 withAnimation { tab = idx }
             }
         }
-        // 🔴六轮拆除（11-30 实锤）：tab 切换刷新风暴是六轮崩溃路径最后一环——
-        // 切页动画中全量重读+四页重渲染。编辑器保存本就经 binding 同步（同一数据对象），
-        // 重读纯冗余。数据一致性由 sheet onDismiss 的下一帧重读保留兜底。
-        .sheet(isPresented: $showProPaywall) {
-            ProPaywallView()
+        // 🔴七轮②：tab 内的弹窗请求 → TabView 外统一弹（Apple 论坛 852844：
+        // "挂在 TabView 外的呈现从不受影响"——这是治本的一道，ZStack 是治标的一道）
+        .onReceive(NotificationCenter.default.publisher(for: .ntPresentSheet)) { note in
+            guard let raw = note.object as? String, let sheet = AppSheet(rawValue: raw) else { return }
+            if sheet == .editClient,
+               let idStr = note.userInfo?["clientId"] as? String,
+               let uuid = UUID(uuidString: idStr) {
+                editClientId = uuid
+            }
+            appSheet = sheet
+        }
+        // 🔴七轮②：唯一 sheet 出口（全 App 单 binding 单修饰符，item 驱动；挂在 TabView 之外）
+        .sheet(item: $appSheet, onDismiss: {
+            // 付费墙关闭不必重读盘（没改数据）；编辑器类关闭后下一帧重读兜底
+            reloadNextFrame { data = Store.load() }
+        }) { sheet in
+            switch sheet {
+            case .proPaywall:
+                ProPaywallView()
+            case .commission:
+                CommissionEditor(data: $data)
+            case .newSigning:
+                SigningEditor(data: $data, preselectedClientId: nil)
+            case .newClient:
+                ClientEditor(data: $data, existing: nil)
+            case .editClient:
+                // 编辑对象按 id 现查：通知传来的是 id 不是快照，保证拿到的是最新数据
+                if let id = editClientId, let c = data.clients.first(where: { $0.id == id }) {
+                    ClientEditor(data: $data, existing: c)
+                }
+            }
         }
     }
 
@@ -116,12 +163,7 @@ func reloadNextFrame(_ write: @escaping () -> Void) {
 
 struct TodayView: View {
     @Binding var data: Store.Data
-    // 11-28⑤：今日页不再新建签署单（签署单页已有），sheet 只剩委托证一态
-    private enum TodaySheet: Identifiable {
-        case commission
-        var id: String { "commission" }
-    }
-    @State private var todaySheet: TodaySheet?
+    // 🔴七轮②：sheet 上提到 RootView（AppSheet.commission），本页不再持有 sheet 状态
 
     var commissionWarn: String? {
         guard let c = data.commission else { return nil }
@@ -160,13 +202,19 @@ struct TodayView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            // 🔴七轮根修（11-30 黑匣子实锤 SIGABRT·Apple 论坛 852844）：
+            // Group 没有自己的视图，tab 就是当前激活的那个分支——空态→列表分支切换时
+            // SwiftUI 视作「tab 被删又插了个新的」，page TabView 随即作废该 tab 的弹窗记录，
+            // 之后每次呈现/导航都被当成孤儿处理→UIKit 断言崩。ZStack 是真实视图，
+            // tab 保住身份，分支切换只换内容。三页同构同雷，一次全清。
+            ZStack {
                 if data.signings.isEmpty && data.clients.isEmpty {
                     todayEmptyState
                 } else {
                     todayList
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 🔴挂载点铁律（11-27真机三轮实锤）：navigationTitle/toolbar/sheet 必须挂在
             // NavigationStack 【里面】的内容上（G仓结构，真机验证好使）；挂在 Stack 外面
             // iOS 26 会把导航栏整个不渲染（标题+号全消失，Me页单根Form不受影响所以正常）。
@@ -178,18 +226,14 @@ struct TodayView: View {
                 // 🔴第二轮修复：credentialing 不是合法 SF Symbol（原在 Menu 里不显形，独立按钮=白色占位点不动）→ 换 checkmark.seal
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        if TrialStore.gate() { todaySheet = .commission }
+                        if TrialStore.gate() { AppSheet.request(.commission) }
                     } label: {
                         Image(systemName: "checkmark.seal")
                             .foregroundColor(.indigo)
                     }
                 }
             }
-            // 🔴四轮崩溃防御②：onDismiss 不再同帧重读数据（sheet dismiss+翻页重建同帧竞争=
-            // 社区实锤崩溃形态）——下一帧再 load，避开关键帧
-            .sheet(item: $todaySheet, onDismiss: { reloadNextFrame { data = Store.load() } }) { item in
-                CommissionEditor(data: $data)
-            }
+            // 🔴七轮②：sheet 已上提到 RootView，本页不再挂 .sheet（tab 子树内零呈现）
         }
     }
 
@@ -462,13 +506,8 @@ struct SigningListRow: View {
 
 struct SigningListView: View {
     @Binding var data: Store.Data
-    @State private var showAdd = false
-    @State private var exportText: String?
-    @State private var showExport = false
-    // 🔴五轮崩溃根修（11-29 build 80 仍崩）：page TabView 环境下 toolbar 里放 NavigationLink
-    // 是 G 仓没有过的结构（G 同位置全是 Button 且零崩溃），健哥崩溃路径"点签署单页"正是
-    // 进入本页瞬间。改为 Button+编程导航（navigationDestination 挂 List 内容上）。
-    @State private var showDocSettings = false
+    // 🔴七轮②：新签署单 sheet 上提到 RootView（AppSheet.newSigning），本页不再持有 showAdd
+    // 五轮的 showDocSettings + navigationDestination(isPresented:) 拆除（见 toolbar 处注释）
 
     /// 本月小结 v3（健哥令：删里程删净利；保留账龄/免税拆分/跑趟费）
     var monthSummary: (count: Int, income: Double, notaryPortion: Double, taxablePortion: Double,
@@ -497,34 +536,34 @@ struct SigningListView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            // 🔴七轮根修：Group→ZStack（同 TodayView，Apple 论坛 852844 场景2）
+            ZStack {
                 if data.signings.isEmpty {
                     emptyState
                 } else {
                     signingsList
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 🔴挂载点铁律：修饰符挂 NavigationStack 里面的内容上（同 TodayView，11-27三轮实锤）
             .navigationTitle(L("Signings", "签署单"))
             .navigationBarTitleDisplayMode(.inline)   // 健哥三轮①：标题居中
             .toolbar {
                 // 健哥 2026-11-28①：左上角「公证所需文件」设置入口
-                // 🔴五轮改编程导航：page 环境下 toolbar NavigationLink 换 Button+state（G 仓零崩溃结构）
+                // 🔴七轮②：五轮的 Button+navigationDestination(isPresented:) 改回 NavigationLink——
+                // navigationDestination(isPresented:) 是 tab 子树内另一处呈现登记（852844 雷区），
+                // 且挂在会分支切换的根内容上。NavigationLink 走 NavigationStack 自己的 push，
+                // 不登记为「tab 拥有的呈现」，列表行同一机制零崩溃（build 74~84 实证）
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button { showDocSettings = true } label: {
+                    NavigationLink(destination: DocTemplateSettingsView(data: $data)) {
                         Image(systemName: "doc.badge.gearshape")
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { if TrialStore.gate() { showAdd = true } } label: { Image(systemName: "plus") }
+                    Button { if TrialStore.gate() { AppSheet.request(.newSigning) } } label: { Image(systemName: "plus") }
                 }
             }
-            .navigationDestination(isPresented: $showDocSettings) {
-                DocTemplateSettingsView(data: $data)
-            }
-            .sheet(isPresented: $showAdd, onDismiss: { reloadNextFrame { data = Store.load() } }) {
-                SigningEditor(data: $data, preselectedClientId: nil)
-            }
+            // 🔴七轮②：sheet 已上提到 RootView；navigationDestination(isPresented:) 已拆除
         }
     }
 
@@ -751,7 +790,7 @@ struct LabeledRow: View {
 
 struct ClientListView: View {
     @Binding var data: Store.Data
-    @State private var showAdd = false
+    // 🔴七轮②：新客户 sheet 上提到 RootView（AppSheet.newClient），本页不再持有 showAdd
 
     /// 健哥 2026-11-28②：今年累计从签署单页移到客户页顶端（报税直用）
     var yearSummary: (count: Int, income: Double, notaryPortion: Double, taxablePortion: Double) {
@@ -767,24 +806,24 @@ struct ClientListView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            // 🔴七轮根修：Group→ZStack（健哥 11-30 实锤路径「加客户→点导航崩」正是本页）
+            ZStack {
                 if data.clients.isEmpty {
                     clientEmptyState
                 } else {
                     clientList
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             // 🔴挂载点铁律：修饰符挂 NavigationStack 里面的内容上（同 TodayView，11-27三轮实锤）
             .navigationTitle(L("Clients", "客户"))
             .navigationBarTitleDisplayMode(.inline)   // 健哥三轮①：标题居中
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { if TrialStore.gate() { showAdd = true } } label: { Image(systemName: "plus") }
+                    Button { if TrialStore.gate() { AppSheet.request(.newClient) } } label: { Image(systemName: "plus") }
                 }
             }
-            .sheet(isPresented: $showAdd, onDismiss: { reloadNextFrame { data = Store.load() } }) {
-                ClientEditor(data: $data, existing: nil)
-            }
+            // 🔴七轮②：sheet 已上提到 RootView，本页不再挂 .sheet（健哥 11-30 实锤崩溃路径就在本页）
         }
     }
 
@@ -853,7 +892,7 @@ struct ClientListView: View {
 struct ClientDetailView: View {
     let client: Client
     @Binding var data: Store.Data
-    @State private var showEdit = false
+    // 🔴七轮②：编辑 sheet 上提到 RootView（AppSheet.editClient 按 id 现查），本页不再持有 showEdit
 
     var current: Client { data.clients.first { $0.id == client.id } ?? client }
     var mySignings: [Signing] {
@@ -933,12 +972,10 @@ struct ClientDetailView: View {
         .navigationTitle(current.company)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button { if TrialStore.gate() { showEdit = true } } label: { Image(systemName: "pencil") }
+                Button { if TrialStore.gate() { AppSheet.request(.editClient, clientId: current.id) } } label: { Image(systemName: "pencil") }
             }
         }
-        .sheet(isPresented: $showEdit, onDismiss: { reloadNextFrame { data = Store.load() } }) {
-            ClientEditor(data: $data, existing: current)
-        }
+        // 🔴七轮②：编辑 sheet 已上提到 RootView（详情页在 page TabView 的 push 栈里，呈现不挂这里）
     }
 }
 

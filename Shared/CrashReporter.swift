@@ -16,6 +16,17 @@ private let crashSignalNotes: [Int32: String] = [
     SIGTRAP: "SIGTRAP breakpoint trap",
 ]
 
+/// 落盘统一入口：已有 NSException 报告就不覆盖。
+/// 🔴七轮修复（11-30 实锤）：ObjC 异常路径是「NSSetUncaughtExceptionHandler 先落盘 → abort → SIGABRT
+/// → 信号 handler 再落盘」——信号版把带 reason 的异常版覆盖了，最值钱的一行（reason）丢失。
+private func crashSave(_ report: String, isException: Bool) {
+    let key = CrashReporter.reportKey
+    if !isException, UserDefaults.standard.string(forKey: key)?.contains("[type] NSException") == true {
+        return   // 已有异常报告（带 reason），信号版不覆盖
+    }
+    UserDefaults.standard.set(report, forKey: key)
+}
+
 /// C 兼容 handler（只触碰闭包捕获的不可变值，无 Swift 运行时调用）
 private func crashSignalHandler(_ s: Int32) -> Void {
     let note = crashSignalNotes[s] ?? "signal \(s)"
@@ -26,7 +37,7 @@ private func crashSignalHandler(_ s: Int32) -> Void {
     [stack]
     \(Thread.callStackSymbols.prefix(25).joined(separator: "\n"))
     """
-    UserDefaults.standard.set(report, forKey: "notarytrack.lastCrashReport")
+    crashSave(report, isException: false)
     signal(s, SIG_DFL)
     raise(s)
 }
@@ -49,7 +60,7 @@ enum CrashReporter {
             [stack]
             \(exception.callStackSymbols.prefix(25).joined(separator: "\n"))
             """
-            UserDefaults.standard.set(report, forKey: "notarytrack.lastCrashReport")
+            crashSave(report, isException: true)
         }
 
         // 2. 致命信号捕获（内存访问类崩溃）
