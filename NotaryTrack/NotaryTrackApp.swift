@@ -2,11 +2,9 @@ import SwiftUI
 import UIKit      // 六轮：UIPasteboard（崩溃报告复制）
 import Combine   // 11-24试用制：全局付费墙通知
 
-/// 四轮②：跨页切 tab 通知（反馈页「返回」按钮用——Tab 根页无导航 pop，G 仓 S7.6#3 先例）
+/// 🔴七轮②（Apple 论坛 852844）：弹窗请求通知——tab 内不再各自挂 .sheet，
+/// 一律发这个通知，RootView 在 TabView 外统一弹（单 sheet 出口，结构比 tab 内散挂干净）
 extension Notification.Name {
-    static let ntGoToTab = Notification.Name("notarytrack.gotoTab")
-    /// 🔴七轮②（Apple 论坛 852844）：弹窗请求通知——tab 内不再各自挂 .sheet，
-    /// 一律发这个通知，RootView 在 TabView 外统一弹（挂在 TabView 外的呈现从不受缺陷影响）
     static let ntPresentSheet = Notification.Name("notarytrack.presentSheet")
 }
 
@@ -63,29 +61,31 @@ struct RootView: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(.indigo)
             }
-            // 二轮⑤：左右滑切换页面——TabView 用 .page 翻页样式（带手势滑动），底部导航条自绘
-            // 🔴四轮崩溃根修（11-29健哥实锤"加客户保存→点签署单必崩"）：
-            // .page 模式四页同时挂载且每页嵌 NavigationStack+toolbar+sheet——社区实锤雷区组合
-            // （iOS 18.2 论坛同构：创建→返回即挂；iOS 26 论坛 page TabView 异常/崩溃报告）。
-            // 防御①：稳定 .id() 保持页身份，翻页重建不炸 Toolbar/Stack 状态
+            // 🔴八轮根修（12-01 健哥实锤 build 86 仍崩，黑匣子拿到断言原文）：
+            // "Layout requested for visible navigation bar ... when the top item belongs to a
+            //  different navigation bar ... possibly from a client attempt to nest wrapped
+            //  navigation controllers" topItem title='签署单'
+            // 机制：.page 模式四页【同时挂载】，四页共用一个 data binding——任一页改数据
+            //（如客户页加客户），隔壁签署单页也跟着重算 body → 它的 NavigationStack 导航栏
+            // 被重建，旧栏还在屏幕上、新栏已要排版 → UIKit 判定"顶项属于另一个导航栏"→断言崩。
+            // 四~七轮全在修"正在操作的那一页"，而崩的是【隔壁页】——补丁打不到。
+            // 健哥 12-01 拍板选 A：换标准 TabView（只渲染当前页，隔壁页不挂载=不重建）。
+            // 代价：无左右滑手势（11-28 的滑切页标配作废，S7.9#1 已改）。
             TabView(selection: $tab) {
-                TodayView(data: $data).tag(0).id("tab.today")
-                SigningListView(data: $data).tag(1).id("tab.signings")
-                ClientListView(data: $data).tag(2).id("tab.clients")
-                FeedbackView().tag(3).id("tab.me")
+                TodayView(data: $data)
+                    .tag(0)
+                    .tabItem { Label(L("Today", "今日"), systemImage: "calendar") }
+                SigningListView(data: $data)
+                    .tag(1)
+                    .tabItem { Label(L("Signings", "签署单"), systemImage: "doc.text") }
+                ClientListView(data: $data)
+                    .tag(2)
+                    .tabItem { Label(L("Clients", "客户"), systemImage: "person.2") }
+                FeedbackView()
+                    .tag(3)
+                    .tabItem { Label(L("Me", "我的"), systemImage: "person.crop.circle") }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-
-            // 自绘导航条（点按切换 + 左右滑手势并存）
-            HStack(spacing: 0) {
-                tabBarButton(icon: "calendar", label: L("Today", "今日"), idx: 0)
-                tabBarButton(icon: "doc.text", label: L("Signings", "签署单"), idx: 1)
-                tabBarButton(icon: "person.2", label: L("Clients", "客户"), idx: 2)
-                tabBarButton(icon: "person.crop.circle", label: L("Me", "我的"), idx: 3)
-            }
-            .padding(.top, 6)
-            .padding(.bottom, 2)
-            .background(.bar)
+            .tint(.indigo)   // 选中色=App 主色（原自绘导航条的 indigo 选中色平移）
         }
         .onAppear {
             CrashReporter.install()   // 🔴六轮：崩溃黑匣子（崩溃时落盘，Me页显示报告）
@@ -96,12 +96,7 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: TrialStore.showPaywallNotification)) { _ in
             appSheet = .proPaywall   // 🔴七轮②：付费墙并入统一出口（同视图双 .sheet 会互抢，S7.6#2 同族）
         }
-        // 四轮②：反馈页「返回」= 切回指定 tab（滑动切页结构里 Tab 根页无 pop 可用，G 仓 S7.6#3 先例）
-        .onReceive(NotificationCenter.default.publisher(for: .ntGoToTab)) { note in
-            if let idx = note.object as? Int {
-                withAnimation { tab = idx }
-            }
-        }
+        // 🔴八轮②：ntGoToTab 通知机制删除——标准 TabView 底部标签栏常驻，反馈页「返回今日」按钮无必要
         // 🔴七轮②：tab 内的弹窗请求 → TabView 外统一弹（Apple 论坛 852844：
         // "挂在 TabView 外的呈现从不受影响"——这是治本的一道，ZStack 是治标的一道）
         .onReceive(NotificationCenter.default.publisher(for: .ntPresentSheet)) { note in
@@ -114,10 +109,10 @@ struct RootView: View {
             appSheet = sheet
         }
         // 🔴七轮②：唯一 sheet 出口（全 App 单 binding 单修饰符，item 驱动；挂在 TabView 之外）
-        .sheet(item: $appSheet, onDismiss: {
-            // 付费墙关闭不必重读盘（没改数据）；编辑器类关闭后下一帧重读兜底
-            reloadNextFrame { data = Store.load() }
-        }) { sheet in
+        // 八轮③：onDismiss 的 Store.load() 重读删除——编辑器保存经 binding 已直写 data，
+        // 重读纯冗余，且每次全量换 data 会触发各页 body 重算（七轮把重读写成无条件的，
+        // 连付费墙关闭都重读，是七轮新引入的多余数据切换）。
+        .sheet(item: $appSheet) { sheet in
             switch sheet {
             case .proPaywall:
                 ProPaywallView()
@@ -135,28 +130,6 @@ struct RootView: View {
             }
         }
     }
-
-    /// 二轮⑤：自绘底部导航按钮
-    private func tabBarButton(icon: String, label: String, idx: Int) -> some View {
-        Button {
-            withAnimation { tab = idx }
-        } label: {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 20))
-                Text(label).font(.caption2)
-            }
-            .frame(maxWidth: .infinity)
-            .foregroundColor(tab == idx ? .indigo : .secondary)
-        }
-    }
-}
-
-// MARK: - sheet 关闭后下一帧重读（四轮崩溃防御②，2026-11-29）
-
-/// sheet dismiss + page 翻页同帧竞争的避让——dismiss 动画收完、布局落定后再读盘刷新。
-/// 闭包里拿 binding 写（不能 inout 传引用），各调用点内联。
-func reloadNextFrame(_ write: @escaping () -> Void) {
-    DispatchQueue.main.async(execute: write)
 }
 
 // MARK: - Tab1 今日（签署单按日分组 + 委托证到期红条 N5）
@@ -989,8 +962,8 @@ struct FeedbackView: View {
     @State private var versionTaps = 0
     @State private var showTrialDebug = false
     @State private var debugTick = 0
-    // 四轮②：键盘收起（S7.6#1 同族——G仓实锤全局手势收键盘会吞按钮，只用正规三件套）
-    @FocusState private var feedbackFocused: Bool
+    // 八轮③：@FocusState feedbackFocused 删除（唯一用途=已删的返回按钮收键盘）；
+    // scrollDismissesKeyboard 保留——下滑收键盘是正经体验（S7.6#1 同族正规写法）
     // 🔴六轮：崩溃黑匣子报告展示
     @State private var crashReport: String?
 
@@ -1011,25 +984,10 @@ struct FeedbackView: View {
                         }
                     }
                 }
-                // 健哥 2026-11-29②：左上角返回按钮（滑动切页后此页无导航返回，点按回今日页）
-                // 🔴六轮加固：先收键盘，等收起动画完再切页（不带着焦点状态翻页）
-                Section {
-                    HStack {
-                        Button {
-                            feedbackFocused = false
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                NotificationCenter.default.post(name: .ntGoToTab, object: 0)
-                            }
-                        } label: {
-                            Label(L("Back", "返回"), systemImage: "chevron.left")
-                                .foregroundColor(.indigo)
-                        }
-                        Spacer()
-                    }
-                }
+                // 八轮②：「返回今日页」按钮删除（11-29② 为滑切页加的）——标准 TabView 底部标签栏
+                // 常驻，随时能切页，不需要专门的返回钮；ntGoToTab 通知机制一并拆除
                 Section(L("Feedback", "反馈意见")) {
                     TextEditor(text: $feedbackText)
-                        .focused($feedbackFocused)
                         .scrollDismissesKeyboard(.interactively)
                         .frame(minHeight: 120)
                         .overlay(

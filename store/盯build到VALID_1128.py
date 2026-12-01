@@ -11,7 +11,7 @@ KEY_ID = "L3UHT69Y77"
 ISSUER_ID = "98812827-46d0-4c8f-9b91-35d4f783e6df"
 P8_PATH = r"E:\AI-Projects\个人成长\50-Skills\密钥\苹果\AuthKey_L3UHT69Y77.p8"
 APP_ID = "6832398956"   # NotaryTrack
-MIN_BUILD = 84          # 只认比这新的包（七轮根修包，build 84 是六轮黑匣子包）
+MIN_BUILD = 86          # 只认比这新的包（八轮换标准 TabView，86 是七轮仍崩的包）
 
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography.hazmat.primitives.asymmetric import ec
